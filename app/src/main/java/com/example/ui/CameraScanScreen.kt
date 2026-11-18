@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.display.DisplayManager
+import android.media.MediaActionSound
 import android.util.Rational
 import android.util.Size
 import android.view.MotionEvent
@@ -76,7 +77,11 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,6 +92,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -97,6 +103,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -120,6 +127,8 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.ui.theme.ScanGuideBlue
 import com.example.ui.theme.ScanLaserLine
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -275,6 +284,8 @@ fun CameraScanScreen(
 
     var isBatchMode by remember { mutableStateOf(initialBatch) }
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
+    var isSoundEnabled by remember { mutableStateOf(true) }
+    var showCaptureFlash by remember { mutableStateOf(false) }
     var previewUseCase by remember { mutableStateOf<Preview?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var camera by remember { mutableStateOf<Camera?>(null) }
@@ -282,6 +293,29 @@ fun CameraScanScreen(
     var cameraErrorMessage by remember { mutableStateOf<String?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
+
+    val coroutineScope = rememberCoroutineScope()
+
+    val shutterSound = remember {
+        try {
+            MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    val playShutterClick = {
+        if (isSoundEnabled) {
+            try {
+                shutterSound?.play(MediaActionSound.SHUTTER_CLICK)
+            } catch (_: Throwable) {}
+        }
+        coroutineScope.launch {
+            showCaptureFlash = true
+            delay(140L)
+            showCaptureFlash = false
+        }
+    }
 
     val safeCloseCamera = {
         try {
@@ -294,12 +328,15 @@ fun CameraScanScreen(
         safeCloseCamera()
     }
 
-    // Cleanly unbind camera use cases when leaving this screen
+    // Cleanly unbind camera use cases and release sound resources when leaving this screen
     DisposableEffect(lifecycleOwner) {
         onDispose {
             try {
                 cameraProviderInstance?.unbindAll()
             } catch (_: Exception) {}
+            try {
+                shutterSound?.release()
+            } catch (_: Throwable) {}
         }
     }
 
@@ -411,29 +448,49 @@ fun CameraScanScreen(
                 }
             }
 
-            // Flash Toggle
-            IconButton(
-                onClick = {
-                    flashMode = when (flashMode) {
-                        ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
-                        ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
-                        else -> ImageCapture.FLASH_MODE_AUTO
-                    }
-                    imageCapture?.flashMode = flashMode
-                },
-                modifier = Modifier
-                    .background(Color.White.copy(alpha = 0.14f), CircleShape)
-                    .testTag("flash_toggle_button")
+            // Flash & Shutter Sound Toggles
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    when (flashMode) {
-                        ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
-                        ImageCapture.FLASH_MODE_OFF -> Icons.Default.FlashOff
-                        else -> Icons.Default.FlashAuto
+                IconButton(
+                    onClick = { isSoundEnabled = !isSoundEnabled },
+                    modifier = Modifier
+                        .background(Color.White.copy(alpha = 0.14f), CircleShape)
+                        .testTag("sound_toggle_button")
+                ) {
+                    Icon(
+                        if (isSoundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                        contentDescription = stringResource(
+                            if (isSoundEnabled) R.string.shutter_sound_on else R.string.shutter_sound_off
+                        ),
+                        tint = if (isSoundEnabled) Color.White else Color.White.copy(alpha = 0.55f)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        flashMode = when (flashMode) {
+                            ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+                            ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
+                            else -> ImageCapture.FLASH_MODE_AUTO
+                        }
+                        imageCapture?.flashMode = flashMode
                     },
-                    contentDescription = "Flash mode",
-                    tint = Color.White
-                )
+                    modifier = Modifier
+                        .background(Color.White.copy(alpha = 0.14f), CircleShape)
+                        .testTag("flash_toggle_button")
+                ) {
+                    Icon(
+                        when (flashMode) {
+                            ImageCapture.FLASH_MODE_ON -> Icons.Default.FlashOn
+                            ImageCapture.FLASH_MODE_OFF -> Icons.Default.FlashOff
+                            else -> Icons.Default.FlashAuto
+                        },
+                        contentDescription = "Flash mode",
+                        tint = Color.White
+                    )
+                }
             }
         }
 
@@ -739,6 +796,15 @@ fun CameraScanScreen(
                             }
                         }
                     }
+
+                    // Brief visual shutter flash on photo capture
+                    if (showCaptureFlash) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.White.copy(alpha = 0.45f))
+                        )
+                    }
                 }
             } else {
                 // Camera Permission Needed or Emulator State
@@ -900,6 +966,7 @@ fun CameraScanScreen(
 
                                 val visibleAspect = cameraAspectRatio
                                 val executor = ContextCompat.getMainExecutor(context)
+                                playShutterClick()
                                 capture.takePicture(
                                     outputOptions,
                                     executor,
@@ -931,6 +998,7 @@ fun CameraScanScreen(
                                 )
                             } else {
                                 // Fallback simulation for emulators without camera hardware
+                                playShutterClick()
                                 viewModel.importSampleDocument(targetDocumentId)
                             }
                         }
@@ -1080,6 +1148,7 @@ fun BatchReorderBottomSheet(
     onProceed: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var pageIndexPendingDelete by remember { mutableStateOf<Int?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1178,16 +1247,42 @@ fun BatchReorderBottomSheet(
                                 Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down")
                             }
 
-                            // Delete
+                            // Delete with confirmation
                             IconButton(
-                                onClick = { onDelete(index) }
+                                onClick = { pageIndexPendingDelete = index },
+                                modifier = Modifier.testTag("batch_delete_page_$index")
                             ) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                                Icon(Icons.Default.Delete, contentDescription = "Delete Page ${index + 1}", tint = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    pageIndexPendingDelete?.let { idx ->
+        AlertDialog(
+            onDismissRequest = { pageIndexPendingDelete = null },
+            title = { Text(stringResource(R.string.delete_page_confirm_title)) },
+            text = { Text("Are you sure you want to delete Page ${idx + 1} from this captured batch?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDelete(idx)
+                        pageIndexPendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_batch_page_delete_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pageIndexPendingDelete = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 }

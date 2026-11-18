@@ -874,7 +874,7 @@ fun HomeScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "v1.0 • Offline Document Scanner",
+                        text = "v${com.example.BuildConfig.VERSION_NAME} • Offline Document Scanner",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

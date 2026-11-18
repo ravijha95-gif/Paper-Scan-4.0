@@ -467,11 +467,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun deletePage(documentId: Long, pageId: Long) {
         viewModelScope.launch {
             dao.deletePageById(pageId)
-            val remainingPages = dao.getPagesForDocument(documentId)
+            val remainingPages = dao.getPagesForDocument(documentId).sortedBy { it.pageIndex }
             if (remainingPages.isEmpty()) {
                 dao.deleteDocumentById(documentId)
                 _currentScreen.value = AppScreen.Home
             } else {
+                remainingPages.forEachIndexed { index, remainingPage ->
+                    if (remainingPage.pageIndex != index) {
+                        dao.updatePage(remainingPage.copy(pageIndex = index))
+                    }
+                }
                 val cover = remainingPages.first().processedImagePath
                 dao.updateDocumentMeta(documentId, remainingPages.size, cover)
             }
@@ -526,6 +531,32 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val context = getApplication<Application>()
             val paths = pages.sortedBy { it.pageIndex }.map { it.processedImagePath }
             PdfManager.generatePdf(context, paths, document.title, pageSize, quality, customScaleFactor)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Generates a single-page PDF for a specific page from a document/PDF batch.
+     */
+    suspend fun exportSinglePagePdf(
+        document: DocumentEntity,
+        page: DocumentPageEntity,
+        pageNumber: Int,
+        pageSize: PdfPageSize = PdfPageSize.A4,
+        quality: PdfQuality = PdfQuality.HIGH,
+        customScaleFactor: Float = 1.0f
+    ): File? = withContext(Dispatchers.IO) {
+        try {
+            val context = getApplication<Application>()
+            PdfManager.generatePdf(
+                context = context,
+                pageImagePaths = listOf(page.processedImagePath),
+                documentTitle = "${document.title}_Page_$pageNumber",
+                pageSize = pageSize,
+                quality = quality,
+                customScaleFactor = customScaleFactor
+            )
         } catch (e: Exception) {
             null
         }

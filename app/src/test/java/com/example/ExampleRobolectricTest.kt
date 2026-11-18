@@ -94,13 +94,17 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `test jpeg sharing intents`() {
+    fun `test jpeg and single page pdf sharing intents`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tempFile = File(context.filesDir, "test_page_1.jpg").apply {
             writeBytes(byteArrayOf(1, 2, 3))
         }
         val tempFile2 = File(context.filesDir, "test_page_2.jpg").apply {
             writeBytes(byteArrayOf(4, 5, 6))
+        }
+        val pdfsDir = File(context.filesDir, "pdfs").apply { if (!exists()) mkdirs() }
+        val singlePdfFile = File(pdfsDir, "Batch_Doc_Page_2.pdf").apply {
+            writeBytes(byteArrayOf(0x25, 0x50, 0x44, 0x46))
         }
 
         // Single JPEG share intent
@@ -114,6 +118,12 @@ class ExampleRobolectricTest {
         assertNotNull(multiIntent)
         assertEquals(Intent.ACTION_SEND_MULTIPLE, multiIntent.action)
         assertEquals("image/jpeg", multiIntent.type)
+
+        // Single-page PDF from batch share intent
+        val singlePdfIntent = PdfManager.createSharePdfIntent(context, singlePdfFile, "Batch_Doc - Page 2")
+        assertNotNull(singlePdfIntent)
+        assertEquals(Intent.ACTION_SEND, singlePdfIntent.action)
+        assertEquals("application/pdf", singlePdfIntent.type)
     }
 
     @Test
@@ -164,9 +174,33 @@ class ExampleRobolectricTest {
         assertEquals(0, reorderedPages[0].pageIndex)
         assertEquals(1, reorderedPages[1].pageIndex)
 
+        // Delete single page from batch and verify remaining page
+        dao.deletePageById(pageId1)
+        val afterDeletePages = dao.getPagesForDocument(docId)
+        assertEquals(1, afterDeletePages.size)
+        assertEquals(pageId2, afterDeletePages.first().id)
+
         // Clean up
         dao.deleteDocumentById(docId)
         val deleted = dao.getDocumentById(docId)
         assertEquals(null, deleted)
+    }
+
+    @Test
+    fun `test app version updated and single page pdf size estimation`() = runBlocking {
+        assertEquals(2, BuildConfig.VERSION_CODE)
+        assertEquals("2.0", BuildConfig.VERSION_NAME)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sampleBmp = DocumentProcessor.createSampleDocumentBitmap()
+        val page1Path = DocumentProcessor.saveBitmapToFile(context, sampleBmp, "batch_page_1.jpg")
+        val page2Path = DocumentProcessor.saveBitmapToFile(context, sampleBmp, "batch_page_2.jpg")
+        sampleBmp.recycle()
+
+        val page1File = File(page1Path)
+        val page2File = File(page2Path)
+        val singleSize = PdfManager.estimatePdfSize(listOf(page1File), 1.0f, 98)
+        val batchSize = PdfManager.estimatePdfSize(listOf(page1File, page2File), 1.0f, 98)
+        assertTrue(singleSize > 0L && batchSize > singleSize)
     }
 }

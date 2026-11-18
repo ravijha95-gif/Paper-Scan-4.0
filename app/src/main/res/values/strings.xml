@@ -64,4 +64,9 @@
     <string name="file_size_estimated">Estimated File Size</string>
     <string name="share_combined_pdf">Share as Combined PDF</string>
     <string name="share_selected_images">Share All Pages as Images</string>
+    <string name="shutter_sound_on">Shutter Sound On</string>
+    <string name="shutter_sound_off">Shutter Sound Muted</string>
+    <string name="share_current_pdf">Share Current Page as PDF</string>
+    <string name="share_single_page_pdf">Share Single Page as PDF</string>
+    <string name="delete_page_confirm_title">Delete Page?</string>
 </resources>
