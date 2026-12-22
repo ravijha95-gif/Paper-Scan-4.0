@@ -84,12 +84,20 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Generate debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
+          KEYSTORE_SOURCE="existing"
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "Decoding DEBUG_KEYSTORE_BASE64 from GitHub Secrets..."
+            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore
+            KEYSTORE_SOURCE="secret"
+          elif [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
             echo "Decoding existing debug.keystore.base64..."
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            KEYSTORE_SOURCE="repo-base64"
           elif [ ! -f debug.keystore ]; then
-            echo "Generating new debug keystore..."
+            echo "::warning::Neither DEBUG_KEYSTORE_BASE64 secret nor debug.keystore.base64 was found. Generating an ephemeral debug keystore — this build's SHA-1 will change on the next run and break Google Drive Sync and in-place APK updates."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -99,7 +107,9 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            KEYSTORE_SOURCE="ephemeral"
           fi
+          echo "KEYSTORE_SOURCE=$KEYSTORE_SOURCE" >> "$GITHUB_ENV"
 
       - name: Print debug keystore SHA-1
         run: |
@@ -120,10 +130,15 @@ jobs:
           {
             echo "### Debug Signing Certificate"
             echo ""
-            echo "| Fingerprint | Value |"
+            echo "| Field | Value |"
             echo "| --- | --- |"
+            echo "| **Source** | \`$KEYSTORE_SOURCE\` |"
             echo "| **SHA-1** | \`$DEBUG_SHA1\` |"
             echo "| **SHA-256** | \`$DEBUG_SHA256\` |"
+            if [ "$KEYSTORE_SOURCE" = "ephemeral" ]; then
+              echo ""
+              echo "> **Warning:** An ephemeral keystore was generated. Add \`DEBUG_KEYSTORE_BASE64\` to GitHub Secrets (or commit \`debug.keystore.base64\`) to keep a permanent SHA-1 across builds."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build debug APK
@@ -166,9 +181,14 @@ jobs:
             echo "## PaperScan Debug Build (\`latest\`)"
             echo ""
             echo "- **Commit:** \`${GITHUB_SHA::7}\`"
+            echo "- **Keystore Source:** \`${KEYSTORE_SOURCE:-unknown}\`"
             echo "- **Debug SHA-1:** \`${DEBUG_SHA1:-unavailable}\`"
             echo "- **Debug SHA-256:** \`${DEBUG_SHA256:-unavailable}\`"
             echo ""
+            if [ "${KEYSTORE_SOURCE:-}" = "ephemeral" ]; then
+              echo "> **Warning:** This build used an ephemeral debug keystore, so the SHA-1 will change on the next build. Add \`DEBUG_KEYSTORE_BASE64\` to GitHub repository secrets for a permanent SHA-1."
+              echo ""
+            fi
             echo "Use the **Debug SHA-1** above when configuring the Android OAuth client in Google Cloud Console for Google Drive Sync."
           } > "$NOTES_FILE"
 
