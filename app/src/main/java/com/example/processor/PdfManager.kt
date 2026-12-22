@@ -255,6 +255,53 @@ object PdfManager {
     }
 
     /**
+     * Groups sorted 1-based page numbers into compact ranges (e.g., [1, 2, 3, 5] -> [(1, 3), (5, 5)]).
+     */
+    private fun groupPageRanges(pageNumbers: List<Int>): List<Pair<Int, Int>> {
+        val sorted = pageNumbers.distinct().sorted()
+        if (sorted.isEmpty()) return emptyList()
+        val ranges = mutableListOf<Pair<Int, Int>>()
+        var start = sorted[0]
+        var end = sorted[0]
+        for (i in 1 until sorted.size) {
+            val num = sorted[i]
+            if (num == end + 1) {
+                end = num
+            } else {
+                ranges.add(start to end)
+                start = num
+                end = num
+            }
+        }
+        ranges.add(start to end)
+        return ranges
+    }
+
+    /**
+     * Formats 1-based page numbers for UI display (e.g., [2] -> "Page 2", [1, 3] -> "Pages 1, 3", [1, 2, 3] -> "Pages 1–3").
+     */
+    fun formatPageSelectionLabel(pageNumbers: List<Int>): String {
+        val distinctSorted = pageNumbers.distinct().sorted()
+        if (distinctSorted.isEmpty()) return "No pages"
+        if (distinctSorted.size == 1) return "Page ${distinctSorted[0]}"
+        val ranges = groupPageRanges(distinctSorted)
+        val joined = ranges.joinToString(", ") { (s, e) -> if (s == e) "$s" else "$s–$e" }
+        return "Pages $joined"
+    }
+
+    /**
+     * Formats 1-based page numbers for exported filenames (e.g., [2] -> "Page_2", [1, 3] -> "Pages_1_3", [1, 2, 3] -> "Pages_1-3").
+     */
+    fun formatPageSelectionSuffix(pageNumbers: List<Int>): String {
+        val distinctSorted = pageNumbers.distinct().sorted()
+        if (distinctSorted.isEmpty()) return "Selected"
+        if (distinctSorted.size == 1) return "Page_${distinctSorted[0]}"
+        val ranges = groupPageRanges(distinctSorted)
+        val joined = ranges.joinToString("_") { (s, e) -> if (s == e) "$s" else "$s-$e" }
+        return "Pages_$joined"
+    }
+
+    /**
      * Computes or estimates the expected PDF file size based on original image file sizes and scale/quality factors.
      */
     fun estimatePdfSize(imageFiles: List<File>, scaleFactor: Float, compressQuality: Int): Long {

@@ -203,4 +203,19 @@ class ExampleRobolectricTest {
         val batchSize = PdfManager.estimatePdfSize(listOf(page1File, page2File), 1.0f, 98)
         assertTrue(singleSize > 0L && batchSize > singleSize)
     }
+
+    @Test
+    fun `test multi-page selection label and filename suffix formatting`() {
+        assertEquals("No pages", PdfManager.formatPageSelectionLabel(emptyList()))
+        assertEquals("Page 2", PdfManager.formatPageSelectionLabel(listOf(2)))
+        assertEquals("Pages 1, 3", PdfManager.formatPageSelectionLabel(listOf(3, 1)))
+        assertEquals("Pages 1–3", PdfManager.formatPageSelectionLabel(listOf(1, 2, 3)))
+        assertEquals("Pages 1–2, 4", PdfManager.formatPageSelectionLabel(listOf(4, 2, 1, 2)))
+
+        assertEquals("Selected", PdfManager.formatPageSelectionSuffix(emptyList()))
+        assertEquals("Page_2", PdfManager.formatPageSelectionSuffix(listOf(2)))
+        assertEquals("Pages_1_3", PdfManager.formatPageSelectionSuffix(listOf(3, 1)))
+        assertEquals("Pages_1-3", PdfManager.formatPageSelectionSuffix(listOf(1, 2, 3)))
+        assertEquals("Pages_1-2_4", PdfManager.formatPageSelectionSuffix(listOf(4, 2, 1, 2)))
+    }
 }

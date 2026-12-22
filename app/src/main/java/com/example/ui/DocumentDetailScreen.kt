@@ -48,9 +48,12 @@ import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
@@ -59,6 +62,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Reorder
 import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -158,11 +162,16 @@ fun DocumentDetailScreen(
     var showDeleteDocDialog by remember { mutableStateOf(false) }
     var pageToDelete by remember { mutableStateOf<DocumentPageEntity?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var openExportInSelectMode by remember { mutableStateOf(false) }
     var showReorderSheet by remember { mutableStateOf(false) }
     var showTopMenu by remember { mutableStateOf(false) }
     var showFullScreenZoom by remember { mutableStateOf(false) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var zoomOffset by remember { mutableStateOf(Offset.Zero) }
+
+    // Multi-page selection mode for sharing any subset of pages as a separate PDF or JPEGs
+    var isPageSelectionMode by remember { mutableStateOf(false) }
+    val selectedPageIds = remember { mutableStateListOf<Long>() }
 
     // Multi-photo picker launcher for adding pages from gallery
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -185,23 +194,49 @@ fun DocumentDetailScreen(
     val document = docWithPages?.document
     val pages = docWithPages?.pages?.sortedBy { it.pageIndex } ?: emptyList()
 
+    // Remove any stale selected IDs if pages are deleted
+    LaunchedEffect(pages) {
+        val validIds = pages.map { it.id }.toSet()
+        selectedPageIds.removeAll { it !in validIds }
+        if (pages.size <= 1 && isPageSelectionMode) {
+            isPageSelectionMode = false
+            selectedPageIds.clear()
+        }
+    }
+
+    // Intercept back press to exit multi-page selection mode before closing the document
+    BackHandler(enabled = isPageSelectionMode) {
+        isPageSelectionMode = false
+        selectedPageIds.clear()
+    }
+
     // Clamp activePageIndex to valid bounds
     val safePageIndex = if (pages.isNotEmpty()) activePageIndex.coerceIn(0, pages.size - 1) else 0
     val activePage = if (pages.isNotEmpty() && safePageIndex in pages.indices) pages[safePageIndex] else null
 
-    fun shareSinglePageAsPdf(
-        page: DocumentPageEntity,
-        pageIndex: Int,
+    fun exitSelectionMode() {
+        isPageSelectionMode = false
+        selectedPageIds.clear()
+    }
+
+    fun shareSelectedPagesAsPdf(
+        selectedPages: List<DocumentPageEntity>,
+        selectedPageNumbers: List<Int>,
         pageSize: PdfPageSize = PdfPageSize.A4,
         quality: PdfQuality = PdfQuality.HIGH,
         scaleFactor: Float = 1.0f
     ) {
         val doc = document ?: return
+        if (selectedPages.isEmpty()) {
+            Toast.makeText(context, context.getString(R.string.select_at_least_one_page), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val label = PdfManager.formatPageSelectionLabel(selectedPageNumbers)
         coroutineScope.launch {
-            val pdfFile = viewModel.exportSinglePagePdf(
+            val pdfFile = viewModel.exportSelectedPagesPdf(
                 document = doc,
-                page = page,
-                pageNumber = pageIndex + 1,
+                selectedPages = selectedPages,
+                selectedPageNumbers = selectedPageNumbers,
                 pageSize = pageSize,
                 quality = quality,
                 customScaleFactor = scaleFactor
@@ -210,13 +245,60 @@ fun DocumentDetailScreen(
                 val shareIntent = PdfManager.createSharePdfIntent(
                     context,
                     pdfFile,
-                    "${doc.title} - Page ${pageIndex + 1}"
+                    "${doc.title} - $label"
                 )
-                context.startActivity(Intent.createChooser(shareIntent, "Share Page ${pageIndex + 1} as PDF"))
+                context.startActivity(Intent.createChooser(shareIntent, "Share $label as PDF"))
             } else {
-                Toast.makeText(context, "Failed to compile single-page PDF", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Failed to compile PDF for $label", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    fun shareSelectedPagesAsJpegs(
+        selectedPages: List<DocumentPageEntity>,
+        selectedPageNumbers: List<Int>,
+        scaleFactor: Float = 1.0f
+    ) {
+        val doc = document ?: return
+        if (selectedPages.isEmpty()) {
+            Toast.makeText(context, context.getString(R.string.select_at_least_one_page), Toast.LENGTH_SHORT).show()
+            return
+        }
+        coroutineScope.launch {
+            val ordered = selectedPages.sortedBy { it.pageIndex }
+            val files = ordered.map { File(it.processedImagePath) }.filter { it.exists() }
+            if (files.isEmpty()) {
+                Toast.makeText(context, "Selected image files not found", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val suffix = PdfManager.formatPageSelectionSuffix(selectedPageNumbers)
+            val label = PdfManager.formatPageSelectionLabel(selectedPageNumbers)
+            val targetFiles = if (scaleFactor < 0.98f) {
+                PdfManager.exportResizedJpegs(context, files, "${doc.title}_$suffix", scaleFactor, 90)
+            } else files
+            val shareIntent = if (targetFiles.size == 1) {
+                PdfManager.createShareImageIntent(context, targetFiles.first(), "${doc.title}_$suffix")
+            } else {
+                PdfManager.createShareMultipleImagesIntent(context, targetFiles, "${doc.title} - $label")
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Share $label as JPEG${if (targetFiles.size == 1) "" else "s"}"))
+        }
+    }
+
+    fun shareSinglePageAsPdf(
+        page: DocumentPageEntity,
+        pageIndex: Int,
+        pageSize: PdfPageSize = PdfPageSize.A4,
+        quality: PdfQuality = PdfQuality.HIGH,
+        scaleFactor: Float = 1.0f
+    ) {
+        shareSelectedPagesAsPdf(
+            selectedPages = listOf(page),
+            selectedPageNumbers = listOf(pageIndex + 1),
+            pageSize = pageSize,
+            quality = quality,
+            scaleFactor = scaleFactor
+        )
     }
 
     fun shareSinglePageAsJpeg(
@@ -224,34 +306,82 @@ fun DocumentDetailScreen(
         pageIndex: Int,
         scaleFactor: Float = 1.0f
     ) {
-        val doc = document ?: return
-        coroutineScope.launch {
-            val file = File(page.processedImagePath)
-            if (file.exists()) {
-                val targetFile = if (scaleFactor < 0.98f) {
-                    PdfManager.exportResizedJpegs(
-                        context,
-                        listOf(file),
-                        "${doc.title}_p${pageIndex + 1}",
-                        scaleFactor,
-                        90
-                    ).firstOrNull() ?: file
-                } else file
-                val shareIntent = PdfManager.createShareImageIntent(
-                    context,
-                    targetFile,
-                    "${doc.title}_page_${pageIndex + 1}"
-                )
-                context.startActivity(Intent.createChooser(shareIntent, "Share Page ${pageIndex + 1} JPEG"))
-            } else {
-                Toast.makeText(context, "Page image file not found", Toast.LENGTH_SHORT).show()
-            }
-        }
+        shareSelectedPagesAsJpegs(
+            selectedPages = listOf(page),
+            selectedPageNumbers = listOf(pageIndex + 1),
+            scaleFactor = scaleFactor
+        )
     }
 
     Scaffold(
         modifier = modifier.windowInsetsPadding(WindowInsets.statusBars),
         topBar = {
+            if (isPageSelectionMode) {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = stringResource(R.string.n_selected, selectedPageIds.size),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { exitSelectionMode() },
+                            modifier = Modifier.testTag("exit_page_selection_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Exit page selection")
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                if (selectedPageIds.size == pages.size) {
+                                    selectedPageIds.clear()
+                                } else {
+                                    selectedPageIds.clear()
+                                    selectedPageIds.addAll(pages.map { it.id })
+                                }
+                            },
+                            modifier = Modifier.testTag("select_all_pages_button")
+                        ) {
+                            Icon(
+                                if (selectedPageIds.size == pages.size) Icons.Default.Deselect else Icons.Default.SelectAll,
+                                contentDescription = stringResource(
+                                    if (selectedPageIds.size == pages.size) R.string.deselect_all else R.string.select_all
+                                )
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                openExportInSelectMode = true
+                                showExportSheet = true
+                            },
+                            enabled = selectedPageIds.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .testTag("share_selected_pages_top_button")
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Share (${selectedPageIds.size})",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    )
+                )
+            } else {
             TopAppBar(
                 title = {
                     Column(
@@ -293,7 +423,10 @@ fun DocumentDetailScreen(
                 actions = {
                     // Export & Share Button
                     Button(
-                        onClick = { showExportSheet = true },
+                        onClick = {
+                            openExportInSelectMode = false
+                            showExportSheet = true
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier.testTag("detail_share_button")
@@ -318,6 +451,18 @@ fun DocumentDetailScreen(
                             expanded = showTopMenu,
                             onDismissRequest = { showTopMenu = false }
                         ) {
+                            if (pages.size > 1) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.select_pages_to_share)) },
+                                    leadingIcon = { Icon(Icons.Default.Checklist, contentDescription = null) },
+                                    onClick = {
+                                        showTopMenu = false
+                                        selectedPageIds.clear()
+                                        activePage?.let { selectedPageIds.add(it.id) }
+                                        isPageSelectionMode = true
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.reorder_pages_title)) },
                                 leadingIcon = { Icon(Icons.Default.Reorder, contentDescription = null) },
@@ -367,6 +512,7 @@ fun DocumentDetailScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 )
             )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -492,8 +638,88 @@ fun DocumentDetailScreen(
                 }
             }
 
-            // Page Action Quick Bar for currently displayed page
-            if (activePage != null) {
+            // Page Action Quick Bar (or Multi-Page Share Bar when selecting multiple pages)
+            if (isPageSelectionMode) {
+                val chosenPairs = pages.mapIndexedNotNull { idx, page ->
+                    if (page.id in selectedPageIds) idx to page else null
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                shareSelectedPagesAsPdf(
+                                    selectedPages = chosenPairs.map { it.second },
+                                    selectedPageNumbers = chosenPairs.map { it.first + 1 }
+                                )
+                            },
+                            enabled = chosenPairs.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("quick_share_selected_pdf_button")
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "PDF (${chosenPairs.size})",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                shareSelectedPagesAsJpegs(
+                                    selectedPages = chosenPairs.map { it.second },
+                                    selectedPageNumbers = chosenPairs.map { it.first + 1 }
+                                )
+                            },
+                            enabled = chosenPairs.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("quick_share_selected_jpegs_button")
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "JPEG${if (chosenPairs.size == 1) "" else "s"} (${chosenPairs.size})",
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                openExportInSelectMode = true
+                                showExportSheet = true
+                            },
+                            enabled = chosenPairs.isNotEmpty(),
+                            modifier = Modifier.testTag("quick_selected_export_options_button")
+                        ) {
+                            Icon(
+                                Icons.Default.MoreVert,
+                                contentDescription = "Resize and export options",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            } else if (activePage != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                     shape = RoundedCornerShape(24.dp),
@@ -514,6 +740,20 @@ fun DocumentDetailScreen(
                             modifier = Modifier.testTag("action_zoom_page")
                         ) {
                             Icon(Icons.Default.ZoomIn, contentDescription = "Zoom & Inspect")
+                        }
+
+                        // Select multiple pages to share
+                        if (pages.size > 1) {
+                            IconButton(
+                                onClick = {
+                                    selectedPageIds.clear()
+                                    selectedPageIds.add(activePage.id)
+                                    isPageSelectionMode = true
+                                },
+                                modifier = Modifier.testTag("action_select_pages")
+                            ) {
+                                Icon(Icons.Default.Checklist, contentDescription = stringResource(R.string.select_pages_to_share))
+                            }
                         }
 
                         // Reorder all pages
@@ -542,7 +782,10 @@ fun DocumentDetailScreen(
 
                         // Export & Share quick action
                         IconButton(
-                            onClick = { showExportSheet = true },
+                            onClick = {
+                                openExportInSelectMode = false
+                                showExportSheet = true
+                            },
                             modifier = Modifier.testTag("action_quick_export")
                         ) {
                             Icon(
@@ -605,16 +848,31 @@ fun DocumentDetailScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     itemsIndexed(pages, key = { _, page -> page.id }) { index, page ->
-                        val isSelected = index == safePageIndex
+                        val isActive = index == safePageIndex
+                        val isChecked = page.id in selectedPageIds
                         var showThumbnailMenu by remember { mutableStateOf(false) }
 
                         Box {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.combinedClickable(
-                                    onClick = { activePageIndex = index },
-                                    onLongClick = { showThumbnailMenu = true }
-                                )
+                                modifier = Modifier
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isPageSelectionMode) {
+                                                if (isChecked) selectedPageIds.remove(page.id)
+                                                else selectedPageIds.add(page.id)
+                                                activePageIndex = index
+                                            } else {
+                                                activePageIndex = index
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (!isPageSelectionMode) {
+                                                showThumbnailMenu = true
+                                            }
+                                        }
+                                    )
+                                    .testTag("thumbnail_item_$index")
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -622,8 +880,10 @@ fun DocumentDetailScreen(
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(Color(0xFFE2E8F0))
                                         .border(
-                                            width = if (isSelected) 3.dp else 1.dp,
-                                            color = if (isSelected) MaterialTheme.colorScheme.primary else Color.LightGray,
+                                            width = if ((isPageSelectionMode && isChecked) || (!isPageSelectionMode && isActive)) 3.dp else 1.dp,
+                                            color = if ((isPageSelectionMode && isChecked) || (!isPageSelectionMode && isActive)) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else Color.LightGray,
                                             shape = RoundedCornerShape(8.dp)
                                         )
                                 ) {
@@ -633,10 +893,21 @@ fun DocumentDetailScreen(
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
+
+                                    if (isPageSelectionMode && isChecked) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+                                        )
+                                    }
+
                                     // Number Badge
                                     Surface(
                                         shape = CircleShape,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.6f),
+                                        color = if ((isPageSelectionMode && isChecked) || (!isPageSelectionMode && isActive)) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else Color.Black.copy(alpha = 0.6f),
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
                                             .padding(4.dp)
@@ -652,24 +923,52 @@ fun DocumentDetailScreen(
                                         }
                                     }
 
-                                    // Quick More / Delete Menu Trigger on thumbnail
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color.Black.copy(alpha = 0.55f),
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(4.dp)
-                                            .size(20.dp)
-                                            .clickable { showThumbnailMenu = true }
-                                            .testTag("thumbnail_menu_button_$index")
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                Icons.Default.MoreVert,
-                                                contentDescription = "Page ${index + 1} options",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(13.dp)
-                                            )
+                                    if (isPageSelectionMode) {
+                                        // Selection Checkbox Indicator
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isChecked) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(20.dp)
+                                                .border(
+                                                    width = 1.5.dp,
+                                                    color = Color.White,
+                                                    shape = CircleShape
+                                                )
+                                        ) {
+                                            if (isChecked) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        Icons.Default.Check,
+                                                        contentDescription = "Selected",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        // Quick More / Share / Delete Menu Trigger on thumbnail
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color.Black.copy(alpha = 0.55f),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(20.dp)
+                                                .clickable { showThumbnailMenu = true }
+                                                .testTag("thumbnail_menu_button_$index")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    Icons.Default.MoreVert,
+                                                    contentDescription = "Page ${index + 1} options",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -679,6 +978,18 @@ fun DocumentDetailScreen(
                                 expanded = showThumbnailMenu,
                                 onDismissRequest = { showThumbnailMenu = false }
                             ) {
+                                if (pages.size > 1) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.select_multiple_pages)) },
+                                        leadingIcon = { Icon(Icons.Default.Checklist, contentDescription = null) },
+                                        onClick = {
+                                            showThumbnailMenu = false
+                                            selectedPageIds.clear()
+                                            selectedPageIds.add(page.id)
+                                            isPageSelectionMode = true
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Share Page ${index + 1} as PDF") },
                                     leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null) },
@@ -910,15 +1221,25 @@ fun DocumentDetailScreen(
         )
     }
 
-    // Comprehensive Export & Share Modal Bottom Sheet (PDF + JPEGs + Single-Page Batch Share + Resize)
+    // Comprehensive Export & Share Modal Bottom Sheet (PDF + JPEGs + Multi-Page Selection + Resize)
     if (showExportSheet && document != null) {
+        val initialIds = if (openExportInSelectMode && selectedPageIds.isNotEmpty()) {
+            selectedPageIds.toSet()
+        } else {
+            null
+        }
         ExportShareBottomSheet(
             document = document,
             pages = pages,
             activePageIndex = safePageIndex,
-            onDismiss = { showExportSheet = false },
+            initialSelectedPageIds = initialIds,
+            onDismiss = {
+                showExportSheet = false
+                openExportInSelectMode = false
+            },
             onSharePdf = { pageSize, quality, scaleFactor ->
                 showExportSheet = false
+                openExportInSelectMode = false
                 coroutineScope.launch {
                     val pdfFile = viewModel.exportPdf(document, pages, pageSize, quality, customScaleFactor = scaleFactor)
                     if (pdfFile != null && pdfFile.exists()) {
@@ -929,12 +1250,14 @@ fun DocumentDetailScreen(
                     }
                 }
             },
-            onShareSinglePagePdf = { page, pageIdx, pageSize, quality, scaleFactor ->
+            onShareSelectedPagesPdf = { selectedPages, selectedPageNumbers, pageSize, quality, scaleFactor ->
                 showExportSheet = false
-                shareSinglePageAsPdf(page, pageIdx, pageSize, quality, scaleFactor)
+                openExportInSelectMode = false
+                shareSelectedPagesAsPdf(selectedPages, selectedPageNumbers, pageSize, quality, scaleFactor)
             },
             onShareAllJpegs = { scaleFactor ->
                 showExportSheet = false
+                openExportInSelectMode = false
                 coroutineScope.launch {
                     val files = pages.sortedBy { it.pageIndex }.map { File(it.processedImagePath) }
                     val resizedFiles = if (scaleFactor < 0.98f) {
@@ -944,15 +1267,17 @@ fun DocumentDetailScreen(
                     context.startActivity(Intent.createChooser(shareIntent, "Share All Pages as JPEGs"))
                 }
             },
-            onShareCurrentJpeg = { page, pageIdx, scaleFactor ->
+            onShareSelectedJpegs = { selectedPages, selectedPageNumbers, scaleFactor ->
                 showExportSheet = false
-                shareSinglePageAsJpeg(page, pageIdx, scaleFactor)
+                openExportInSelectMode = false
+                shareSelectedPagesAsJpegs(selectedPages, selectedPageNumbers, scaleFactor)
             },
-            onSaveJpegsToGallery = { _ ->
+            onSaveJpegsToGallery = { targetPages, _ ->
                 showExportSheet = false
+                openExportInSelectMode = false
                 coroutineScope.launch {
-                    val count = viewModel.saveJpegsToGallery(document, pages)
-                    Toast.makeText(context, "Saved $count images to Pictures/PaperScan", Toast.LENGTH_LONG).show()
+                    val count = viewModel.saveJpegsToGallery(document, targetPages)
+                    Toast.makeText(context, "Saved $count image${if (count == 1) "" else "s"} to Pictures/PaperScan", Toast.LENGTH_LONG).show()
                 }
             }
         )
@@ -1200,8 +1525,9 @@ fun ReorderPagesBottomSheet(
 }
 
 /**
- * Full-featured Export & Share Bottom Sheet supporting PDF & JPEG export, single-page or full-batch sharing,
- * dynamic file size preview, and customizable resolution resizing.
+ * Full-featured Export & Share Bottom Sheet supporting PDF & JPEG export, all pages or any custom
+ * subset of selected pages (e.g., 2 of 4 pages as a separate PDF), dynamic file size preview,
+ * and customizable resolution resizing.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1209,12 +1535,13 @@ fun ExportShareBottomSheet(
     document: DocumentEntity,
     pages: List<DocumentPageEntity>,
     activePageIndex: Int,
+    initialSelectedPageIds: Set<Long>? = null,
     onDismiss: () -> Unit,
     onSharePdf: (pageSize: PdfPageSize, quality: PdfQuality, scaleFactor: Float) -> Unit,
-    onShareSinglePagePdf: (page: DocumentPageEntity, pageIndex: Int, pageSize: PdfPageSize, quality: PdfQuality, scaleFactor: Float) -> Unit,
+    onShareSelectedPagesPdf: (selectedPages: List<DocumentPageEntity>, selectedPageNumbers: List<Int>, pageSize: PdfPageSize, quality: PdfQuality, scaleFactor: Float) -> Unit,
     onShareAllJpegs: (scaleFactor: Float) -> Unit,
-    onShareCurrentJpeg: (page: DocumentPageEntity, pageIndex: Int, scaleFactor: Float) -> Unit,
-    onSaveJpegsToGallery: (scaleFactor: Float) -> Unit
+    onShareSelectedJpegs: (selectedPages: List<DocumentPageEntity>, selectedPageNumbers: List<Int>, scaleFactor: Float) -> Unit,
+    onSaveJpegsToGallery: (targetPages: List<DocumentPageEntity>, scaleFactor: Float) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) } // 0: PDF, 1: JPEG / Images
@@ -1223,27 +1550,42 @@ fun ExportShareBottomSheet(
     var selectedQuality by remember { mutableStateOf(PdfQuality.HIGH) }
     var resizeScale by remember { mutableFloatStateOf(1.0f) }
 
-    // Single page vs All pages selection for batch documents
-    var shareAllPages by remember { mutableStateOf(true) }
-    var selectedSinglePageIndex by remember(pages.size, activePageIndex) {
-        mutableIntStateOf(activePageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
+    // All pages vs custom multi-page selection for batch documents
+    var shareAllPages by remember(initialSelectedPageIds) {
+        mutableStateOf(initialSelectedPageIds == null || pages.size <= 1)
+    }
+    val selectedIndices = remember(pages, activePageIndex, initialSelectedPageIds) {
+        val initial = mutableStateListOf<Int>()
+        if (initialSelectedPageIds != null) {
+            pages.forEachIndexed { idx, page ->
+                if (page.id in initialSelectedPageIds) initial.add(idx)
+            }
+        }
+        if (initial.isEmpty() && pages.isNotEmpty()) {
+            initial.add(activePageIndex.coerceIn(0, pages.size - 1))
+        }
+        initial
     }
 
-    val targetPages = remember(pages, shareAllPages, selectedSinglePageIndex) {
-        if (shareAllPages || pages.size <= 1) {
-            pages
-        } else {
-            val safeIdx = selectedSinglePageIndex.coerceIn(0, pages.size - 1)
-            listOf(pages[safeIdx])
-        }
+    val isCustomSelection = !shareAllPages && pages.size > 1
+    val sortedSelectedIndices = selectedIndices.distinct().sorted().filter { it in pages.indices }
+    val selectedPageNumbers = sortedSelectedIndices.map { it + 1 }
+    val targetPages = if (isCustomSelection) {
+        sortedSelectedIndices.map { pages[it] }
+    } else {
+        pages
     }
+    val hasValidTarget = targetPages.isNotEmpty()
+    val selectionLabel = PdfManager.formatPageSelectionLabel(selectedPageNumbers)
 
     val imageFiles = remember(targetPages) { targetPages.map { File(it.processedImagePath) } }
     val estimatedPdfBytes = remember(selectedQuality, resizeScale, imageFiles) {
-        PdfManager.estimatePdfSize(imageFiles, resizeScale, selectedQuality.compressQuality)
+        if (imageFiles.isEmpty()) 0L
+        else PdfManager.estimatePdfSize(imageFiles, resizeScale, selectedQuality.compressQuality)
     }
     val estimatedJpegBytes = remember(resizeScale, imageFiles) {
-        PdfManager.estimatePdfSize(imageFiles, resizeScale, 90)
+        if (imageFiles.isEmpty()) 0L
+        else PdfManager.estimatePdfSize(imageFiles, resizeScale, 90)
     }
 
     ModalBottomSheet(
@@ -1285,21 +1627,20 @@ fun ExportShareBottomSheet(
                 Button(
                     onClick = {
                         if (selectedTab == 0) {
-                            if (shareAllPages || pages.size <= 1) {
-                                onSharePdf(selectedPageSize, selectedQuality, resizeScale)
+                            if (isCustomSelection) {
+                                onShareSelectedPagesPdf(targetPages, selectedPageNumbers, selectedPageSize, selectedQuality, resizeScale)
                             } else {
-                                val safeIdx = selectedSinglePageIndex.coerceIn(0, pages.size - 1)
-                                onShareSinglePagePdf(pages[safeIdx], safeIdx, selectedPageSize, selectedQuality, resizeScale)
+                                onSharePdf(selectedPageSize, selectedQuality, resizeScale)
                             }
                         } else {
-                            if (shareAllPages || pages.size <= 1) {
-                                onShareAllJpegs(resizeScale)
+                            if (isCustomSelection) {
+                                onShareSelectedJpegs(targetPages, selectedPageNumbers, resizeScale)
                             } else {
-                                val safeIdx = selectedSinglePageIndex.coerceIn(0, pages.size - 1)
-                                onShareCurrentJpeg(pages[safeIdx], safeIdx, resizeScale)
+                                onShareAllJpegs(resizeScale)
                             }
                         }
                     },
+                    enabled = hasValidTarget,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier.testTag("header_quick_share_button")
                 ) {
@@ -1307,10 +1648,12 @@ fun ExportShareBottomSheet(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = when {
-                            selectedTab == 0 && (shareAllPages || pages.size <= 1) -> "Share PDF"
-                            selectedTab == 0 -> "Page ${selectedSinglePageIndex + 1} PDF"
-                            shareAllPages || pages.size <= 1 -> "Share JPEGs"
-                            else -> "Page ${selectedSinglePageIndex + 1} JPEG"
+                            selectedTab == 0 && !isCustomSelection -> "Share PDF"
+                            selectedTab == 0 && targetPages.size == 1 -> "P${selectedPageNumbers.first()} PDF"
+                            selectedTab == 0 -> "${targetPages.size} Pg PDF"
+                            !isCustomSelection -> "Share JPEGs"
+                            targetPages.size == 1 -> "P${selectedPageNumbers.first()} JPEG"
+                            else -> "${targetPages.size} JPEGs"
                         },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -1375,7 +1718,7 @@ fun ExportShareBottomSheet(
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
                             ) {
                                 Text(
                                     text = "All Pages (${pages.size})",
@@ -1395,15 +1738,20 @@ fun ExportShareBottomSheet(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { shareAllPages = false }
-                                .testTag("export_scope_single_page")
+                                .clickable {
+                                    shareAllPages = false
+                                    if (selectedIndices.isEmpty() && pages.isNotEmpty()) {
+                                        selectedIndices.add(activePageIndex.coerceIn(0, pages.size - 1))
+                                    }
+                                }
+                                .testTag("export_scope_select_pages")
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
                             ) {
                                 Text(
-                                    text = "Single Page (P${selectedSinglePageIndex + 1})",
+                                    text = stringResource(R.string.select_pages_scope, sortedSelectedIndices.size),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (!shareAllPages) MaterialTheme.colorScheme.onPrimary
@@ -1416,27 +1764,125 @@ fun ExportShareBottomSheet(
 
                     if (!shareAllPages) {
                         Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (hasValidTarget) {
+                                    "Selected: $selectionLabel (${targetPages.size} of ${pages.size})"
+                                } else {
+                                    stringResource(R.string.select_at_least_one_page)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (hasValidTarget) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        if (sortedSelectedIndices.size == pages.size) {
+                                            selectedIndices.clear()
+                                        } else {
+                                            selectedIndices.clear()
+                                            selectedIndices.addAll(pages.indices)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("export_toggle_all_pages_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            if (sortedSelectedIndices.size == pages.size) R.string.clear_selection else R.string.select_all
+                                        ),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        // Visual multi-select page thumbnail strip so users can pick any 2+ pages easily
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            itemsIndexed(pages) { idx, _ ->
-                                val isChosen = idx == selectedSinglePageIndex
-                                FilterChip(
-                                    selected = isChosen,
-                                    onClick = { selectedSinglePageIndex = idx },
-                                    label = {
-                                        Text(
-                                            text = "Page ${idx + 1}",
-                                            fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium
+                            itemsIndexed(pages, key = { _, page -> "export_${page.id}" }) { idx, page ->
+                                val isChosen = idx in selectedIndices
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            if (isChosen) {
+                                                selectedIndices.remove(idx)
+                                            } else {
+                                                selectedIndices.add(idx)
+                                            }
+                                        }
+                                        .padding(2.dp)
+                                        .testTag("export_select_page_chip_$idx")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(62.dp, 82.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFFE2E8F0))
+                                            .border(
+                                                width = if (isChosen) 3.dp else 1.dp,
+                                                color = if (isChosen) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
+                                    ) {
+                                        AsyncImage(
+                                            model = File(page.processedImagePath),
+                                            contentDescription = "Page ${idx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
                                         )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    modifier = Modifier.testTag("export_single_page_chip_$idx")
-                                )
+                                        if (isChosen) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                                            )
+                                        }
+                                        // Selection Check Circle
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isChosen) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.45f),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(20.dp)
+                                                .border(1.5.dp, Color.White, CircleShape)
+                                        ) {
+                                            if (isChosen) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        Icons.Default.Check,
+                                                        contentDescription = "Selected",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Page ${idx + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isChosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -1464,16 +1910,21 @@ fun ExportShareBottomSheet(
                         Column {
                             Text(
                                 text = when {
-                                    selectedTab == 0 && (shareAllPages || pages.size <= 1) -> "Estimated PDF File Size"
-                                    selectedTab == 0 -> "Estimated Single-Page PDF Size (Page ${selectedSinglePageIndex + 1})"
-                                    shareAllPages || pages.size <= 1 -> "Estimated Image(s) File Size"
-                                    else -> "Estimated Single Image Size (Page ${selectedSinglePageIndex + 1})"
+                                    !hasValidTarget -> "No Pages Selected"
+                                    selectedTab == 0 && !isCustomSelection -> "Estimated PDF File Size (All ${pages.size} Pages)"
+                                    selectedTab == 0 -> "Estimated PDF Size ($selectionLabel)"
+                                    !isCustomSelection -> "Estimated Image(s) File Size (All ${pages.size} Pages)"
+                                    else -> "Estimated Image Size ($selectionLabel)"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "~${PdfManager.formatFileSize(if (selectedTab == 0) estimatedPdfBytes else estimatedJpegBytes)} (${(resizeScale * 100).roundToInt()}% Resolution)",
+                                text = if (hasValidTarget) {
+                                    "~${PdfManager.formatFileSize(if (selectedTab == 0) estimatedPdfBytes else estimatedJpegBytes)} (${(resizeScale * 100).roundToInt()}% Resolution)"
+                                } else {
+                                    "0 KB"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -1645,13 +2096,13 @@ fun ExportShareBottomSheet(
             if (selectedTab == 0) {
                 Button(
                     onClick = {
-                        if (shareAllPages || pages.size <= 1) {
-                            onSharePdf(selectedPageSize, selectedQuality, resizeScale)
+                        if (isCustomSelection) {
+                            onShareSelectedPagesPdf(targetPages, selectedPageNumbers, selectedPageSize, selectedQuality, resizeScale)
                         } else {
-                            val safeIdx = selectedSinglePageIndex.coerceIn(0, pages.size - 1)
-                            onShareSinglePagePdf(pages[safeIdx], safeIdx, selectedPageSize, selectedQuality, resizeScale)
+                            onSharePdf(selectedPageSize, selectedQuality, resizeScale)
                         }
                     },
+                    enabled = hasValidTarget,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
@@ -1660,10 +2111,11 @@ fun ExportShareBottomSheet(
                     Icon(Icons.Default.Share, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (shareAllPages || pages.size <= 1) {
-                            "Export & ${stringResource(R.string.share_pdf)}"
-                        } else {
-                            "Share Page ${selectedSinglePageIndex + 1} as PDF"
+                        text = when {
+                            !hasValidTarget -> "Select Pages to Share"
+                            !isCustomSelection -> "Export & ${stringResource(R.string.share_pdf)}"
+                            targetPages.size == 1 -> "Share Page ${selectedPageNumbers.first()} as PDF"
+                            else -> "Share ${targetPages.size} Pages as PDF"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
@@ -1671,33 +2123,33 @@ fun ExportShareBottomSheet(
                 }
             } else {
                 // JPEG Options pinned cleanly
-                val isSingleScope = !shareAllPages && pages.size > 1
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Primary button matches active scope (All Pages vs Single Page)
+                    // Primary button matches active scope (All Pages vs Selected Pages)
                     Button(
                         onClick = {
-                            if (isSingleScope) {
-                                val safeIdx = selectedSinglePageIndex.coerceIn(0, pages.size - 1)
-                                onShareCurrentJpeg(pages[safeIdx], safeIdx, resizeScale)
+                            if (isCustomSelection) {
+                                onShareSelectedJpegs(targetPages, selectedPageNumbers, resizeScale)
                             } else {
                                 onShareAllJpegs(resizeScale)
                             }
                         },
+                        enabled = hasValidTarget,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("share_all_jpegs_button")
                     ) {
                         Icon(
-                            if (isSingleScope) Icons.Default.Share else Icons.Default.Collections,
+                            if (isCustomSelection && targetPages.size == 1) Icons.Default.Share else Icons.Default.Collections,
                             contentDescription = null
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (isSingleScope) {
-                                "Share Page ${selectedSinglePageIndex + 1} as JPEG"
-                            } else {
-                                stringResource(R.string.share_all_jpegs)
+                            text = when {
+                                !hasValidTarget -> "Select Pages to Share"
+                                !isCustomSelection -> stringResource(R.string.share_all_jpegs)
+                                targetPages.size == 1 -> "Share Page ${selectedPageNumbers.first()} as JPEG"
+                                else -> "Share ${targetPages.size} Pages as JPEGs"
                             },
                             fontWeight = FontWeight.Bold
                         )
@@ -1710,11 +2162,11 @@ fun ExportShareBottomSheet(
                         // Secondary share button for the alternate scope
                         OutlinedButton(
                             onClick = {
-                                if (isSingleScope) {
+                                if (isCustomSelection) {
                                     onShareAllJpegs(resizeScale)
                                 } else if (pages.isNotEmpty()) {
-                                    val safeIdx = selectedSinglePageIndex.coerceIn(0, pages.size - 1)
-                                    onShareCurrentJpeg(pages[safeIdx], safeIdx, resizeScale)
+                                    val safeIdx = activePageIndex.coerceIn(0, pages.size - 1)
+                                    onShareSelectedJpegs(listOf(pages[safeIdx]), listOf(safeIdx + 1), resizeScale)
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -1726,10 +2178,10 @@ fun ExportShareBottomSheet(
                             Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isSingleScope) {
+                                text = if (isCustomSelection) {
                                     "All (${pages.size}) JPEGs"
                                 } else {
-                                    "Page ${selectedSinglePageIndex + 1} JPEG"
+                                    "Page ${activePageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0)) + 1} JPEG"
                                 },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1738,9 +2190,10 @@ fun ExportShareBottomSheet(
                             )
                         }
 
-                        // Save to Gallery
+                        // Save to Gallery (saves only selected pages when in custom selection mode)
                         OutlinedButton(
-                            onClick = { onSaveJpegsToGallery(resizeScale) },
+                            onClick = { onSaveJpegsToGallery(targetPages, resizeScale) },
+                            enabled = hasValidTarget,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -1750,7 +2203,7 @@ fun ExportShareBottomSheet(
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Save to Gallery",
+                                text = if (isCustomSelection) "Save (${targetPages.size})" else "Save to Gallery",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,

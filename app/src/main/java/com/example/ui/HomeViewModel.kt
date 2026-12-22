@@ -563,6 +563,36 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Generates a separate PDF containing any chosen subset of pages from a document thread.
+     * [selectedPageNumbers] are 1-based page numbers matching the document order.
+     */
+    suspend fun exportSelectedPagesPdf(
+        document: DocumentEntity,
+        selectedPages: List<DocumentPageEntity>,
+        selectedPageNumbers: List<Int>,
+        pageSize: PdfPageSize = PdfPageSize.A4,
+        quality: PdfQuality = PdfQuality.HIGH,
+        customScaleFactor: Float = 1.0f
+    ): File? = withContext(Dispatchers.IO) {
+        try {
+            if (selectedPages.isEmpty()) return@withContext null
+            val context = getApplication<Application>()
+            val paths = selectedPages.sortedBy { it.pageIndex }.map { it.processedImagePath }
+            val suffix = PdfManager.formatPageSelectionSuffix(selectedPageNumbers)
+            PdfManager.generatePdf(
+                context = context,
+                pageImagePaths = paths,
+                documentTitle = "${document.title}_$suffix",
+                pageSize = pageSize,
+                quality = quality,
+                customScaleFactor = customScaleFactor
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
      * Compiles multiple document threads together into a single combined PDF.
      */
     suspend fun exportMultipleDocumentsPdf(
