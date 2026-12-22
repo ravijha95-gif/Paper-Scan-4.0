@@ -11,7 +11,10 @@ data class DocumentEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val pageCount: Int = 0,
-    val coverImagePath: String = ""
+    val coverImagePath: String = "",
+    val driveFileId: String? = null,
+    val lastSyncedAt: Long? = null,
+    val syncStatus: String = "NOT_SYNCED" // NOT_SYNCED, SYNCING, SYNCED, ERROR
 )
 
 @Entity(

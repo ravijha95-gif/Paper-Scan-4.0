@@ -16,12 +16,17 @@ import com.example.processor.ManualAdjustments
 import com.example.processor.PdfManager
 import com.example.processor.PdfPageSize
 import com.example.processor.PdfQuality
+import com.example.sync.DriveAuthExpiredException
+import com.example.sync.DriveSyncPreferences
+import com.example.sync.DriveSyncSettings
+import com.example.sync.GoogleDriveSyncManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,8 +35,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+data class DriveSyncUiState(
+    val isSyncing: Boolean = false,
+    val completedItems: Int = 0,
+    val totalItems: Int = 0,
+    val progressMessage: String? = null,
+    val errorMessage: String? = null,
+    val needsReauth: Boolean = false
+)
+
 sealed interface AppScreen {
     object Home : AppScreen
+    object DriveSync : AppScreen
     data class Camera(val isBatch: Boolean = false, val targetDocumentId: Long? = null) : AppScreen
     data class Crop(
         val originalImagePath: String,
@@ -54,6 +69,22 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application)
     private val dao = db.documentDao()
+    private val drivePrefs = DriveSyncPreferences(application)
+
+    private val _driveSyncState = MutableStateFlow(DriveSyncUiState())
+    val driveSyncState: StateFlow<DriveSyncUiState> = _driveSyncState.asStateFlow()
+
+    val driveSettings: StateFlow<DriveSyncSettings> = drivePrefs.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DriveSyncSettings())
+
+    val allDocumentsUnfiltered: StateFlow<List<DocumentEntity>> = dao.getAllDocuments()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    init {
+        viewModelScope.launch {
+            dao.resetStuckSyncingDocuments()
+        }
+    }
 
     private val _currentScreen = MutableStateFlow<AppScreen>(AppScreen.Home)
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
@@ -362,6 +393,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 _activeDocumentId.value = docId
                 loadDocument(docId)
                 _currentScreen.value = AppScreen.DocumentDetail(docId)
+                triggerAutoSyncIfEnabled(docId)
             }
         }
     }
@@ -402,6 +434,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             dao.updateDocumentMeta(documentId, newOrder.size, cover)
             loadDocument(documentId)
             _isLoading.value = false
+            triggerAutoSyncIfEnabled(documentId)
         }
     }
 
@@ -440,6 +473,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     rotationDegrees = newRotation
                 )
                 dao.updatePage(updated)
+                triggerAutoSyncIfEnabled(page.documentId)
             }
             _isLoading.value = false
         }
@@ -457,6 +491,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 pages.forEachIndexed { index, p ->
                     dao.updatePage(p.copy(pageIndex = index))
                 }
+                triggerAutoSyncIfEnabled(documentId)
             }
         }
     }
@@ -479,6 +514,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val cover = remainingPages.first().processedImagePath
                 dao.updateDocumentMeta(documentId, remainingPages.size, cover)
+                triggerAutoSyncIfEnabled(documentId)
             }
         }
     }
@@ -487,6 +523,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (newTitle.isBlank()) return
         viewModelScope.launch {
             dao.renameDocument(documentId, newTitle.trim())
+            triggerAutoSyncIfEnabled(documentId)
         }
     }
 
@@ -630,5 +667,219 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         files
+    }
+
+    // =========================================================================
+    // Google Drive Sync Actions (OAuth via Play Services AuthorizationClient)
+    // =========================================================================
+
+    fun setDriveAutoSync(enabled: Boolean) {
+        viewModelScope.launch {
+            drivePrefs.setAutoSyncEnabled(enabled)
+        }
+    }
+
+    fun setDriveWifiOnly(wifiOnly: Boolean) {
+        viewModelScope.launch {
+            drivePrefs.setWifiOnly(wifiOnly)
+        }
+    }
+
+    fun setDriveUploadQuality(quality: PdfQuality) {
+        viewModelScope.launch {
+            drivePrefs.setUploadQuality(quality.name)
+        }
+    }
+
+    suspend fun completeDriveConnection(accessToken: String) {
+        val context = getApplication<Application>()
+        try {
+            val profile = GoogleDriveSyncManager.fetchUserInfo(accessToken)
+            drivePrefs.saveConnectedAccount(profile.email, profile.name)
+            val currentSettings = drivePrefs.settingsFlow.first()
+            val folderId = GoogleDriveSyncManager.ensurePaperScanFolder(
+                accessToken = accessToken,
+                existingFolderId = currentSettings.driveFolderId
+            )
+            drivePrefs.saveDriveFolderId(folderId)
+            _driveSyncState.value = DriveSyncUiState()
+            _statusMessage.value = "Connected to Google Drive"
+        } catch (e: DriveAuthExpiredException) {
+            GoogleDriveSyncManager.clearInvalidToken(context, accessToken)
+            _driveSyncState.value = DriveSyncUiState(errorMessage = e.message, needsReauth = true)
+        } catch (e: Exception) {
+            // Still record account connection even if folder creation waits until first sync
+            _driveSyncState.value = DriveSyncUiState(errorMessage = e.message ?: "Unable to finish Drive setup")
+        }
+    }
+
+    fun disconnectGoogleDrive() {
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val email = drivePrefs.settingsFlow.first().accountEmail
+            GoogleDriveSyncManager.revokeGoogleAccess(context, email)
+            drivePrefs.clearConnection()
+            dao.clearAllSyncMetadata()
+            _driveSyncState.value = DriveSyncUiState()
+            _statusMessage.value = "Disconnected from Google Drive"
+        }
+    }
+
+    fun triggerAutoSyncIfEnabled(documentId: Long) {
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val settings = drivePrefs.settingsFlow.first()
+            if (!settings.isConnected || !settings.autoSyncEnabled) return@launch
+            if (!GoogleDriveSyncManager.isNetworkAvailable(context)) return@launch
+            if (settings.wifiOnly && !GoogleDriveSyncManager.isOnWifi(context)) return@launch
+            try {
+                val authResult = GoogleDriveSyncManager.authorizeSilentlyOrPromptResult(context)
+                if (!authResult.hasResolution() && !authResult.accessToken.isNullOrBlank()) {
+                    syncSingleDocumentWithToken(documentId, authResult.accessToken!!)
+                }
+            } catch (_: Throwable) {
+                // Silent skip on background auto-sync; user can retry from Google Drive Sync screen
+            }
+        }
+    }
+
+    fun syncSingleDocumentWithToken(
+        documentId: Long,
+        accessToken: String,
+        allowMobileDataOverride: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val doc = dao.getDocumentById(documentId) ?: return@launch
+            syncDocumentsInternal(listOf(doc), accessToken, allowMobileDataOverride)
+        }
+    }
+
+    fun syncAllDocumentsWithToken(
+        accessToken: String,
+        allowMobileDataOverride: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val docs = dao.getAllDocumentsList()
+            if (docs.isEmpty()) {
+                _statusMessage.value = "No documents to sync"
+                return@launch
+            }
+            syncDocumentsInternal(docs, accessToken, allowMobileDataOverride)
+        }
+    }
+
+    private suspend fun syncDocumentsInternal(
+        documentsToSync: List<DocumentEntity>,
+        accessToken: String,
+        allowMobileDataOverride: Boolean = false
+    ) {
+        val context = getApplication<Application>()
+        val settings = drivePrefs.settingsFlow.first()
+        if (!GoogleDriveSyncManager.isNetworkAvailable(context)) {
+            _driveSyncState.value = DriveSyncUiState(errorMessage = "No internet connection available.")
+            return
+        }
+        if (settings.wifiOnly && !allowMobileDataOverride && !GoogleDriveSyncManager.isOnWifi(context)) {
+            _driveSyncState.value = DriveSyncUiState(
+                errorMessage = "Wi-Fi Only is enabled. Connect to Wi-Fi, turn off Wi-Fi Only, or tap Sync to use mobile data."
+            )
+            return
+        }
+        if (_driveSyncState.value.isSyncing) return
+
+        val quality = PdfQuality.entries.firstOrNull { it.name == settings.uploadQualityName } ?: PdfQuality.REGULAR
+        val total = documentsToSync.size
+        var completed = 0
+        var failureCount = 0
+
+        _driveSyncState.value = DriveSyncUiState(
+            isSyncing = true,
+            completedItems = 0,
+            totalItems = total,
+            progressMessage = "Preparing Google Drive folder…"
+        )
+
+        try {
+            val folderId = GoogleDriveSyncManager.ensurePaperScanFolder(
+                accessToken = accessToken,
+                existingFolderId = settings.driveFolderId
+            )
+            drivePrefs.saveDriveFolderId(folderId)
+
+            for (doc in documentsToSync) {
+                _driveSyncState.value = DriveSyncUiState(
+                    isSyncing = true,
+                    completedItems = completed,
+                    totalItems = total,
+                    progressMessage = "Syncing \"${doc.title}\" (${completed + 1} of $total)…"
+                )
+                dao.updateDocumentSyncStatus(doc.id, "SYNCING")
+                try {
+                    val pages = dao.getPagesForDocument(doc.id).sortedBy { it.pageIndex }
+                    if (pages.isEmpty()) {
+                        dao.updateDocumentSyncStatus(doc.id, "NOT_SYNCED")
+                        completed++
+                        continue
+                    }
+                    val pdfFile = withContext(Dispatchers.IO) {
+                        PdfManager.generatePdf(
+                            context = context,
+                            pageImagePaths = pages.map { it.processedImagePath },
+                            documentTitle = doc.title,
+                            pageSize = PdfPageSize.A4,
+                            quality = quality
+                        )
+                    }
+                    val driveId = GoogleDriveSyncManager.uploadOrUpdateDocumentPdf(
+                        accessToken = accessToken,
+                        folderId = folderId,
+                        existingDriveFileId = doc.driveFileId,
+                        documentTitle = doc.title,
+                        pdfFile = pdfFile
+                    )
+                    // Clean up temporary export PDF after upload to save device storage
+                    withContext(Dispatchers.IO) {
+                        try {
+                            pdfFile.delete()
+                        } catch (_: Exception) {}
+                    }
+                    val now = System.currentTimeMillis()
+                    dao.updateDocumentSyncState(
+                        documentId = doc.id,
+                        driveFileId = driveId,
+                        lastSyncedAt = now,
+                        syncStatus = "SYNCED"
+                    )
+                    completed++
+                } catch (authErr: DriveAuthExpiredException) {
+                    dao.updateDocumentSyncStatus(doc.id, "ERROR")
+                    throw authErr
+                } catch (_: Exception) {
+                    failureCount++
+                    dao.updateDocumentSyncStatus(doc.id, "ERROR")
+                    completed++
+                }
+            }
+
+            drivePrefs.setLastSyncTime(System.currentTimeMillis())
+            if (failureCount == 0) {
+                _driveSyncState.value = DriveSyncUiState()
+                _statusMessage.value = "Synced $total document${if (total == 1) "" else "s"} to Google Drive"
+            } else {
+                _driveSyncState.value = DriveSyncUiState(
+                    errorMessage = "$failureCount of $total document(s) failed to sync. Please retry."
+                )
+            }
+        } catch (authErr: DriveAuthExpiredException) {
+            GoogleDriveSyncManager.clearInvalidToken(context, accessToken)
+            _driveSyncState.value = DriveSyncUiState(
+                errorMessage = authErr.message ?: "Google session expired. Please reconnect.",
+                needsReauth = true
+            )
+        } catch (e: Exception) {
+            _driveSyncState.value = DriveSyncUiState(
+                errorMessage = e.message ?: "Google Drive sync failed. Please try again."
+            )
+        }
     }
 }

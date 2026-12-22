@@ -60,9 +60,29 @@ interface DocumentDao {
     @Query("DELETE FROM documents WHERE id = :documentId")
     suspend fun deleteDocumentById(documentId: Long)
 
+    @Query("SELECT * FROM documents ORDER BY updatedAt DESC")
+    suspend fun getAllDocumentsList(): List<DocumentEntity>
+
     @Query("UPDATE documents SET title = :newTitle, updatedAt = :updatedAt WHERE id = :documentId")
     suspend fun renameDocument(documentId: Long, newTitle: String, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE documents SET pageCount = :pageCount, coverImagePath = :coverPath, updatedAt = :updatedAt WHERE id = :documentId")
     suspend fun updateDocumentMeta(documentId: Long, pageCount: Int, coverPath: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE documents SET driveFileId = :driveFileId, lastSyncedAt = :lastSyncedAt, syncStatus = :syncStatus WHERE id = :documentId")
+    suspend fun updateDocumentSyncState(
+        documentId: Long,
+        driveFileId: String?,
+        lastSyncedAt: Long?,
+        syncStatus: String
+    )
+
+    @Query("UPDATE documents SET syncStatus = :syncStatus WHERE id = :documentId")
+    suspend fun updateDocumentSyncStatus(documentId: Long, syncStatus: String)
+
+    @Query("UPDATE documents SET syncStatus = 'NOT_SYNCED' WHERE syncStatus = 'SYNCING'")
+    suspend fun resetStuckSyncingDocuments()
+
+    @Query("UPDATE documents SET driveFileId = NULL, lastSyncedAt = NULL, syncStatus = 'NOT_SYNCED'")
+    suspend fun clearAllSyncMetadata()
 }

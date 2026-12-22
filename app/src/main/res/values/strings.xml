@@ -74,4 +74,11 @@
     <string name="select_multiple_pages">Select Multiple Pages</string>
     <string name="clear_selection">Clear</string>
     <string name="select_at_least_one_page">Select at least 1 page to export or share</string>
+    <string name="drive_sync_title">Google Drive Sync</string>
+    <string name="drive_sync_settings">Sync Settings</string>
+    <string name="connect_google_account">Connect Google Account</string>
+    <string name="auto_sync_label">Auto-Sync Scans</string>
+    <string name="wifi_only_label">Wi-Fi Only</string>
+    <string name="sync_all_now">Sync All Now</string>
+    <string name="sync_to_drive">Sync to Google Drive</string>
 </resources>

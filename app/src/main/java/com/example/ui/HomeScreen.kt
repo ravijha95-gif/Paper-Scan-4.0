@@ -44,6 +44,10 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
@@ -118,10 +122,13 @@ fun HomeScreen(
     viewModel: HomeViewModel,
     onNavigateToCamera: (Boolean) -> Unit,
     onOpenDocument: (Long) -> Unit,
+    onOpenDriveSync: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val documents by viewModel.documents.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
+    val driveSettings by viewModel.driveSettings.collectAsState()
+    val driveSyncState by viewModel.driveSyncState.collectAsState()
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -314,6 +321,26 @@ fun HomeScreen(
                             Icon(
                                 if (isSearchActive) Icons.Default.Clear else Icons.Default.Search,
                                 contentDescription = if (isSearchActive) "Close Search" else "Search"
+                            )
+                        }
+
+                        // Google Drive Sync Setup & Status Button
+                        IconButton(
+                            onClick = onOpenDriveSync,
+                            modifier = Modifier.testTag("drive_sync_button")
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    driveSyncState.isSyncing -> Icons.Default.CloudSync
+                                    driveSettings.isConnected -> Icons.Default.CloudDone
+                                    else -> Icons.Default.CloudQueue
+                                },
+                                contentDescription = stringResource(R.string.drive_sync_title),
+                                tint = when {
+                                    driveSyncState.isSyncing -> MaterialTheme.colorScheme.tertiary
+                                    driveSettings.isConnected -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
 
@@ -1003,6 +1030,35 @@ fun DocumentGridItem(
                     }
                 }
 
+                // Drive Sync badge (top-end when synced/syncing/error)
+                if (document.syncStatus != "NOT_SYNCED") {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .size(26.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = when (document.syncStatus) {
+                                    "SYNCED" -> Icons.Default.CloudDone
+                                    "SYNCING" -> Icons.Default.CloudSync
+                                    else -> Icons.Default.CloudOff
+                                },
+                                contentDescription = document.syncStatus,
+                                tint = when (document.syncStatus) {
+                                    "SYNCED" -> Color(0xFF4ADE80)
+                                    "ERROR" -> Color(0xFFF87171)
+                                    else -> Color.White
+                                },
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
                 // Page count pill
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -1196,6 +1252,23 @@ fun DocumentListItem(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             fontWeight = FontWeight.Medium
+                        )
+                    }
+                    if (document.syncStatus != "NOT_SYNCED") {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = when (document.syncStatus) {
+                                "SYNCED" -> Icons.Default.CloudDone
+                                "SYNCING" -> Icons.Default.CloudSync
+                                else -> Icons.Default.CloudOff
+                            },
+                            contentDescription = document.syncStatus,
+                            tint = when (document.syncStatus) {
+                                "SYNCED" -> MaterialTheme.colorScheme.primary
+                                "ERROR" -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.tertiary
+                            },
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }

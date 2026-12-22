@@ -10,10 +10,13 @@ import com.example.processor.CornerPoint
 import com.example.processor.Corners
 import com.example.processor.DocumentProcessor
 import com.example.processor.PdfManager
+import com.example.sync.GoogleDriveSyncManager
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -217,5 +220,69 @@ class ExampleRobolectricTest {
         assertEquals("Pages_1_3", PdfManager.formatPageSelectionSuffix(listOf(3, 1)))
         assertEquals("Pages_1-3", PdfManager.formatPageSelectionSuffix(listOf(1, 2, 3)))
         assertEquals("Pages_1-2_4", PdfManager.formatPageSelectionSuffix(listOf(4, 2, 1, 2)))
+    }
+
+    @Test
+    fun `test google drive id validation and filename sanitization`() {
+        assertTrue(GoogleDriveSyncManager.isValidDriveId("1AbCdEfGhIjKlMnOpQr_12345-xyz"))
+        assertFalse(GoogleDriveSyncManager.isValidDriveId(null))
+        assertFalse(GoogleDriveSyncManager.isValidDriveId(""))
+        assertFalse(GoogleDriveSyncManager.isValidDriveId("abc"))
+        assertFalse(GoogleDriveSyncManager.isValidDriveId("../etc/passwd"))
+        assertFalse(GoogleDriveSyncManager.isValidDriveId("12345?alt=media"))
+        assertFalse(GoogleDriveSyncManager.isValidDriveId("12345/children"))
+
+        assertEquals("Invoice_2026.pdf", GoogleDriveSyncManager.sanitizeDriveFileName("Invoice_2026"))
+        assertEquals("Report.pdf", GoogleDriveSyncManager.sanitizeDriveFileName("Report.pdf"))
+        assertEquals("A_B_C.pdf", GoogleDriveSyncManager.sanitizeDriveFileName("A/B:C"))
+        assertEquals("PaperScan_Document.pdf", GoogleDriveSyncManager.sanitizeDriveFileName("   "))
+
+        assertFalse(com.example.sync.DriveSyncSettings().wifiOnly)
+    }
+
+    @Test
+    fun `test room database google drive sync metadata lifecycle`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = AppDatabase.getDatabase(context)
+        val dao = db.documentDao()
+
+        val docId = dao.insertDocument(
+            DocumentEntity(
+                title = "Cloud Receipt",
+                pageCount = 1,
+                coverImagePath = "/test/cloud_cover.jpg"
+            )
+        )
+        val initial = dao.getDocumentById(docId)
+        assertNotNull(initial)
+        assertEquals("NOT_SYNCED", initial!!.syncStatus)
+        assertNull(initial.driveFileId)
+        assertNull(initial.lastSyncedAt)
+
+        val now = 1_700_000_000_000L
+        dao.updateDocumentSyncState(
+            documentId = docId,
+            driveFileId = "1DriveFileId_Valid_12345",
+            lastSyncedAt = now,
+            syncStatus = "SYNCED"
+        )
+        val synced = dao.getDocumentById(docId)
+        assertEquals("SYNCED", synced!!.syncStatus)
+        assertEquals("1DriveFileId_Valid_12345", synced.driveFileId)
+        assertEquals(now, synced.lastSyncedAt)
+
+        dao.updateDocumentSyncStatus(docId, "SYNCING")
+        assertEquals("SYNCING", dao.getDocumentById(docId)!!.syncStatus)
+
+        dao.resetStuckSyncingDocuments()
+        assertEquals("NOT_SYNCED", dao.getDocumentById(docId)!!.syncStatus)
+
+        dao.clearAllSyncMetadata()
+        val cleared = dao.getDocumentById(docId)
+        assertEquals("NOT_SYNCED", cleared!!.syncStatus)
+        assertNull(cleared.driveFileId)
+        assertNull(cleared.lastSyncedAt)
+
+        dao.deleteDocumentById(docId)
     }
 }

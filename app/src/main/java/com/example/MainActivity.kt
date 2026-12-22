@@ -21,6 +21,7 @@ import com.example.ui.AppScreen
 import com.example.ui.CameraScanScreen
 import com.example.ui.DocumentDetailScreen
 import com.example.ui.EnhanceScreen
+import com.example.ui.GoogleDriveSyncScreen
 import com.example.ui.HomeScreen
 import com.example.ui.HomeViewModel
 import com.example.ui.PerspectiveCropScreen
@@ -60,7 +61,17 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onOpenDocument = { docId ->
                                     viewModel.navigateTo(AppScreen.DocumentDetail(docId))
+                                },
+                                onOpenDriveSync = {
+                                    viewModel.navigateTo(AppScreen.DriveSync)
                                 }
+                            )
+                        }
+
+                        is AppScreen.DriveSync -> {
+                            GoogleDriveSyncScreen(
+                                viewModel = viewModel,
+                                onBack = { viewModel.navigateTo(AppScreen.Home) }
                             )
                         }
 
@@ -151,6 +162,9 @@ class MainActivity : ComponentActivity() {
                                             pageId = page.id
                                         )
                                     )
+                                },
+                                onOpenDriveSync = {
+                                    viewModel.navigateTo(AppScreen.DriveSync)
                                 }
                             )
                         }

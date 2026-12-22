@@ -12,7 +12,7 @@ on:
       - master
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -101,6 +101,31 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Print debug keystore SHA-1
+        run: |
+          CERT_INFO=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey)
+          DEBUG_SHA1=$(echo "$CERT_INFO" | awk -F'SHA1:[[:space:]]*' '/SHA1:/{print $2; exit}' | tr -d '[:space:]')
+          DEBUG_SHA256=$(echo "$CERT_INFO" | awk -F'SHA256:[[:space:]]*' '/SHA256:/{print $2; exit}' | tr -d '[:space:]')
+
+          echo "========================================"
+          echo "Debug SHA-1:   $DEBUG_SHA1"
+          echo "Debug SHA-256: $DEBUG_SHA256"
+          echo "========================================"
+
+          {
+            echo "DEBUG_SHA1=$DEBUG_SHA1"
+            echo "DEBUG_SHA256=$DEBUG_SHA256"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "### Debug Signing Certificate"
+            echo ""
+            echo "| Fingerprint | Value |"
+            echo "| --- | --- |"
+            echo "| **SHA-1** | \`$DEBUG_SHA1\` |"
+            echo "| **SHA-256** | \`$DEBUG_SHA256\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
 
@@ -113,3 +138,51 @@ jobs:
             **/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish APK to GitHub Release (latest)
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK_FILE="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_FILE" ]; then
+            APK_FILE=$(find . -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
+          fi
+          if [ -z "$APK_FILE" ] || [ ! -f "$APK_FILE" ]; then
+            echo "::error::Could not find built debug APK for release!"
+            exit 1
+          fi
+
+          RELEASE_APK="PaperScan-debug.apk"
+          cp "$APK_FILE" "$RELEASE_APK"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+
+          NOTES_FILE="release-notes.md"
+          {
+            echo "## PaperScan Debug Build (\`latest\`)"
+            echo ""
+            echo "- **Commit:** \`${GITHUB_SHA::7}\`"
+            echo "- **Debug SHA-1:** \`${DEBUG_SHA1:-unavailable}\`"
+            echo "- **Debug SHA-256:** \`${DEBUG_SHA256:-unavailable}\`"
+            echo ""
+            echo "Use the **Debug SHA-1** above when configuring the Android OAuth client in Google Cloud Console for Google Drive Sync."
+          } > "$NOTES_FILE"
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest \
+              --title "PaperScan Latest Debug Build" \
+              --notes-file "$NOTES_FILE" \
+              --latest
+            gh release upload latest "$RELEASE_APK" --clobber
+          else
+            gh release create latest "$RELEASE_APK" \
+              --title "PaperScan Latest Debug Build" \
+              --notes-file "$NOTES_FILE" \
+              --latest
+          fi
+
+          rm -f "$NOTES_FILE" "$RELEASE_APK"

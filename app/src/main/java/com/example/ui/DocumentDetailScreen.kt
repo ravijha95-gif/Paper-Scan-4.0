@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
@@ -140,6 +141,7 @@ fun DocumentDetailScreen(
     onBack: () -> Unit,
     onAddPageCamera: () -> Unit,
     onAdjustCrop: (page: DocumentPageEntity) -> Unit,
+    onOpenDriveSync: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler {
@@ -497,6 +499,15 @@ fun DocumentDetailScreen(
                                     }
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.sync_to_drive)) },
+                                leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
+                                onClick = {
+                                    showTopMenu = false
+                                    onOpenDriveSync()
+                                },
+                                modifier = Modifier.testTag("detail_sync_to_drive_menu_item")
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.delete_document)) },
                                 leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
